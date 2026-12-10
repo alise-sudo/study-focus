@@ -18,15 +18,13 @@ const revision = JSON.parse(await readFile('dist/version.json', 'utf8')).revisio
 const config = 'user = ' + JSON.stringify(`${user}:${password}`) + '\n';
 const curl = process.platform === 'win32' ? 'curl.exe' : 'curl';
 
-function upload(path, atomic = false) {
-  const [file] = path.split('/').slice(-1);
+function upload(path) {
+  const file = path.split('/').at(-1);
   const prefix = path.slice(0, -file.length);
   const temporary = `.focus-upload-${randomBytes(8).toString('hex')}${file.endsWith('.php') ? '.php' : ''}`;
-  const target = atomic ? `${prefix}${temporary}` : path;
   const args = ['--config', '-', '--ssl-reqd', '--silent', '--show-error', '--connect-timeout', '15', '--max-time', '50',
-    '--ftp-create-dirs', '--upload-file', `dist/${path}`];
-  if (atomic) args.push('--quote', `-RNFR ${temporary}`, '--quote', `-RNTO ${file}`);
-  args.push(`ftp://${host}/${target}`);
+    '--ftp-create-dirs', '--upload-file', `dist/${path}`, '--quote', `-RNFR ${temporary}`, '--quote', `-RNTO ${file}`,
+    `ftp://${host}/${prefix}${temporary}`];
   const result = spawnSync(curl, args, { input: config, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] });
   if (result.error) throw result.error;
   if (result.status !== 0) throw new Error(`Не удалось загрузить ${path} по FTPS (код ${result.status}).`);
@@ -45,10 +43,10 @@ for (const asset of await readdir('dist/assets')) {
   if (!/^[a-z\d_.-]+$/i.test(asset)) throw new Error(`Неожиданное имя ассета: ${asset}`);
   upload(`assets/${asset}`);
 }
-for (const path of ['api/schema.php', 'api/index.php', '.htaccess']) upload(path, true);
+for (const path of ['api/schema.php', 'api/index.php', '.htaccess']) upload(path);
 const health = await fetchCheck(apiPath('health'));
 if (!(await health.json()).ready) throw new Error('Сервер не подтвердил готовность.');
-for (const path of ['index.html', 'version.json']) upload(path, true);
+for (const path of ['index.html', 'version.json']) upload(path);
 const [site, version] = await Promise.all([fetchCheck('/'), fetchCheck('/version.json')]);
 if (!(await site.text()).includes('Фокус — журнал учебных сессий') || (await version.json()).revision !== revision) {
   throw new Error('Публичная версия не совпадает с текущей сборкой.');
