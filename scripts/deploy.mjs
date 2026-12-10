@@ -1,56 +1,57 @@
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
-import { dirname, join } from 'node:path';
+import { randomBytes } from 'node:crypto';
+import { appendFile, readFile, readdir } from 'node:fs/promises';
+import { apiPath } from '../shared/api.js';
 
-const require = createRequire(import.meta.url);
-const packageFile = require.resolve('wrangler/package.json');
-const wrangler = join(dirname(packageFile), JSON.parse(readFileSync(packageFile, 'utf8')).bin.wrangler);
-const blankId = '00000000-0000-4000-8000-000000000001';
-const { D1_DATABASE_ID: id, WORKER_NAME: name, GITHUB_STEP_SUMMARY: summary } = process.env;
-if (!id || id === blankId || !/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(id)) {
-  throw new Error('D1_DATABASE_ID должен быть ID рабочей базы D1.');
+const {
+  REG_FTPS_HOST: host, REG_FTPS_USER: user, REG_FTPS_PASSWORD: password,
+  PUBLIC_URL: publicUrl, GITHUB_STEP_SUMMARY: summary,
+} = process.env;
+if (!host || !/^[a-z0-9][a-z0-9.-]+$/i.test(host) || !user || !password || /[\r\n]/.test(user + password) || !publicUrl) {
+  throw new Error('Укажите REG_FTPS_HOST, REG_FTPS_USER, REG_FTPS_PASSWORD и PUBLIC_URL.');
 }
-if (!name || !/^[a-z][a-z0-9-]{0,62}$/.test(name)) throw new Error('Укажите WORKER_NAME.');
+const origin = new URL(publicUrl);
+if (origin.protocol !== 'https:' || origin.username || origin.password || origin.pathname !== '/' || origin.search || origin.hash) {
+  throw new Error('PUBLIC_URL должен быть корнем HTTPS-сайта.');
+}
+const revision = JSON.parse(await readFile('dist/version.json', 'utf8')).revision;
+const config = 'user = ' + JSON.stringify(`${user}:${password}`) + '\n';
+const curl = process.platform === 'win32' ? 'curl.exe' : 'curl';
 
-const config = JSON.parse(readFileSync('wrangler.json', 'utf8'));
-config.name = name;
-config.d1_databases[0].database_id = id;
-const configFile = 'wrangler.production.json';
-writeFileSync(configFile, JSON.stringify(config, null, 2), { flag: 'wx' });
-
-function run(args) {
-  const result = spawnSync(process.execPath, [wrangler, ...args, '--config', configFile], {
-    encoding: 'utf8', stdio: ['inherit', 'pipe', 'inherit'],
-  });
-  if (result.stdout) process.stdout.write(result.stdout);
+function upload(path, atomic = false) {
+  const [file] = path.split('/').slice(-1);
+  const prefix = path.slice(0, -file.length);
+  const temporary = `.focus-upload-${randomBytes(8).toString('hex')}${file.endsWith('.php') ? '.php' : ''}`;
+  const target = atomic ? `${prefix}${temporary}` : path;
+  const args = ['--config', '-', '--ssl-reqd', '--silent', '--show-error', '--connect-timeout', '15', '--max-time', '50',
+    '--ftp-create-dirs', '--upload-file', `dist/${path}`];
+  if (atomic) args.push('--quote', `-RNFR ${temporary}`, '--quote', `-RNTO ${file}`);
+  args.push(`ftp://${host}/${target}`);
+  const result = spawnSync(curl, args, { input: config, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] });
   if (result.error) throw result.error;
-  if (result.status !== 0) throw new Error(`Wrangler завершился с кодом ${result.status}.`);
-  return result.stdout;
+  if (result.status !== 0) throw new Error(`Не удалось загрузить ${path} по FTPS (код ${result.status}).`);
+  console.log(`Загружен ${path}`);
 }
 
-async function checkPublished(url) {
-  for (let attempt = 0; attempt < 8; attempt++) {
-    const [health, page] = await Promise.all([
-      fetch(new URL('/api/health', url), { signal: AbortSignal.timeout(8000) }),
-      fetch(url, { signal: AbortSignal.timeout(8000) }),
-    ]).catch(() => []);
-    if (health?.ok && page?.ok && (await health.json().catch(() => ({}))).ready
-        && (await page.text()).includes('Фокус — журнал учебных сессий')) return;
-    await new Promise(resolve => setTimeout(resolve, 3000));
-  }
-  throw new Error(`Опубликованный сайт не прошёл дымовую проверку: ${url}`);
+async function fetchCheck(path) {
+  const url = new URL(path, origin);
+  url.searchParams.set('_check', `${Date.now()}`);
+  const response = await fetch(url, { signal: AbortSignal.timeout(8000), cache: 'no-store' });
+  if (!response.ok) throw new Error(`${url.pathname} вернул ${response.status}`);
+  return response;
 }
 
-try {
-  run(['d1', 'migrations', 'apply', 'DB', '--remote']);
-  const deploy = run(['deploy']);
-  const url = deploy.match(/https:\/\/[a-z\d][a-z\d.-]+\.workers\.dev\b/g)
-    ?.find(candidate => new URL(candidate).hostname.startsWith(`${name}.`));
-  if (!url) throw new Error('Wrangler не вернул публичный URL. Активируйте workers.dev в аккаунте Cloudflare.');
-  await checkPublished(url);
-  console.log(`Проверено по HTTPS: ${url}`);
-  if (summary) appendFileSync(summary, `### Опубликовано и проверено\n\n[Открыть приложение](${url})\n`);
-} finally {
-  unlinkSync(configFile);
+for (const asset of await readdir('dist/assets')) {
+  if (!/^[a-z\d_.-]+$/i.test(asset)) throw new Error(`Неожиданное имя ассета: ${asset}`);
+  upload(`assets/${asset}`);
 }
+for (const path of ['api/schema.php', 'api/index.php', '.htaccess']) upload(path, true);
+const health = await fetchCheck(apiPath('health'));
+if (!(await health.json()).ready) throw new Error('Сервер не подтвердил готовность.');
+for (const path of ['index.html', 'version.json']) upload(path, true);
+const [site, version] = await Promise.all([fetchCheck('/'), fetchCheck('/version.json')]);
+if (!(await site.text()).includes('Фокус — журнал учебных сессий') || (await version.json()).revision !== revision) {
+  throw new Error('Публичная версия не совпадает с текущей сборкой.');
+}
+console.log(`Проверено по HTTPS: ${origin.href} (${revision})`);
+if (summary) await appendFile(summary, `### Опубликовано и проверено\n\n[Открыть приложение](${origin.href})\n`);

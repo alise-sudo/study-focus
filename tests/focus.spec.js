@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { dateKey } from '../shared/domain.js';
+import { apiPath } from '../shared/api.js';
 
 async function createFromDashboard(page, name) {
   await page.getByRole('button', { name: 'Добавить сессию' }).first().click();
@@ -60,20 +61,20 @@ test('сервер изолирует записи двух профилей и 
   const first = await playwright.request.newContext({ baseURL });
   const second = await playwright.request.newContext({ baseURL });
   try {
-    expect((await second.get('/api/entries')).status()).toBe(401);
+    expect((await second.get(apiPath('entries'))).status()).toBe(401);
     for (const [client, name] of [[first, 'Профиль A'], [second, 'Профиль B']]) {
-      expect((await client.post('/api/profiles', { data: { name } })).status()).toBe(201);
+      expect((await client.post(apiPath('profiles'), { data: { name } })).status()).toBe(201);
     }
     const data = { title: 'Учебный пример', minutes: 25, category: 'reading', date: dateKey(new Date()) };
-    const rejected = await first.post('/api/entries', { data: { ...data, minutes: 721 } });
+    const rejected = await first.post(apiPath('entries'), { data: { ...data, minutes: 721 } });
     expect(rejected.status()).toBe(422);
-    const created = await first.post('/api/entries', { data });
+    const created = await first.post(apiPath('entries'), { data });
     expect(created.status()).toBe(201);
     const { entry } = await created.json();
-    expect((await (await second.get('/api/entries')).json()).entries).toEqual([]);
-    const stored = await (await first.get('/api/entries')).json();
+    expect((await (await second.get(apiPath('entries'))).json()).entries).toEqual([]);
+    const stored = await (await first.get(apiPath('entries'))).json();
     expect(stored.entries).toEqual([entry]);
-    expect((await first.delete(`/api/entries/${entry.id}`)).status()).toBe(200);
+    expect((await first.delete(apiPath('entries', entry.id))).status()).toBe(200);
   } finally {
     await first.dispose();
     await second.dispose();

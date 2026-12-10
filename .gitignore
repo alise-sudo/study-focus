@@ -2,11 +2,13 @@ node_modules/
 dist/
 .wrangler/
 .test-state/
+.local-state/
+*.sqlite3
+*.sqlite3-*
 playwright-report/
 test-results/
 .env*
 !.env.example
 .dev.vars*
-wrangler.production.json
 *.zip
 artifacts/

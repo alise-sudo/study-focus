@@ -7,6 +7,7 @@ import {
 } from 'lucide-react';
 import '@fontsource-variable/manrope';
 import { addDays, categories, dateKey, formatDuration, fromDateKey, validateEntry, weekStarting, weekSummary } from '../shared/domain.js';
+import { apiPath } from '../shared/api.js';
 import './styles.css';
 
 const today = new Date();
@@ -26,7 +27,8 @@ const demo = [
 }));
 
 async function api(path, method = 'GET', body) {
-  const response = await fetch(`/api/${path}`, {
+  const [action, id] = path.split('/');
+  const response = await fetch(apiPath(action, id), {
     method,
     headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
